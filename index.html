@@ -550,7 +550,8 @@ var FIELD_HEADERS = [
     "date done", "finished date", "closed date",
     "date closed"]],
   ["numbers", ["numbers", "number", "budget", "amount",
-    "cost", "estimate", "estimated budget"]]
+    "cost", "estimate", "estimated budget"]],
+  ["references", ["subitems", "sub items", "parent", "dependencies"]]
 ];
 var DATE_FIELDS = [
   ["created", "Creation Log"],
@@ -918,6 +919,13 @@ function parseCsvText(text, asOf) {
       record["has_" + entry[0] + "_column"] =
         entry[0] in columns;
     });
+    if ("references" in columns) {
+      record.references = columns.references.flatMap(function (index) {
+        return splitListCell(row[index]).map(function (reference) {
+          return [pyStrip(header[index]), reference];
+        });
+      });
+    }
     DATE_FIELDS.forEach(function (entry) {
       var field = entry[0], label = entry[1];
       if (!(field in columns)) return;
@@ -1019,6 +1027,35 @@ function audit(items, asOf, opts) {
     findings.push({ item: item.item_id, code: code,
       severity: severity, message: message,
       line: item.line });
+  }
+  var referringItems = items.filter(function (item) {
+    return item.references && item.references.length > 0;
+  });
+  if (referringItems.length > 0) {
+    var exportedIds = new Set(items.map(function (item) {
+      return item.raw_id;
+    }).filter(Boolean));
+    var linesByName = new Map();
+    items.forEach(function (item) {
+      var name = item.name.toLowerCase();
+      if (!linesByName.has(name)) linesByName.set(name, new Set());
+      linesByName.get(name).add(item.line);
+    });
+    referringItems.forEach(function (item) {
+      item.references.forEach(function (entry) {
+        var column = entry[0], reference = entry[1];
+        var isId = exportedIds.has(reference);
+        var matches = isId ? null : linesByName.get(reference.toLowerCase());
+        if (reference === item.raw_id ||
+            (matches && matches.size === 1 && matches.has(item.line))) {
+          add(item, "self-reference", "error",
+            column + " references this item as " + pyRepr(reference));
+        } else if (!isId && !matches) {
+          add(item, "orphaned-subitem", "error", column + " references " +
+            pyRepr(reference) + ", which is not an item in the export");
+        }
+      });
+    });
   }
   items.forEach(function (item) {
     var isOpen = !item.is_done;

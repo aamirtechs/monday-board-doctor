@@ -84,6 +84,13 @@ Header matching is case-insensitive, and underscores,
 hyphens, slashes, and parentheses fold to spaces, so
 `Item ID`, `item_id`, and `ITEM-ID` all match.
 
+`Subitems`, `Parent`, and `Dependencies` can contain comma-separated item
+IDs or names. The audit checks them against all exported items, including
+completed ones. It reports `orphaned-subitem` when a reference has no
+match and `self-reference` when it points to its own item. IDs take
+precedence over names, which match case-insensitively. A duplicate name
+is too ambiguous to identify a self-reference.
+
 An item is done when its `Status` reads as done (Done,
 Completed, Finished, and similar words), or, with no
 Status column, when a `Completion Date` is set. Status
