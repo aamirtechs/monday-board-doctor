@@ -130,6 +130,10 @@ python3 monday_board_doctor.py board.csv --stale-days 14
 python3 monday_board_doctor.py board.csv --format csv --out findings.csv
 python3 monday_board_doctor.py board.csv --json
 
+# Compare the new export against last week's and audit the new file
+python3 monday_board_doctor.py board.csv --diff old-board.csv
+python3 monday_board_doctor.py board.csv --diff old-board.csv --json
+
 # Read from stdin
 cat board.csv | python3 monday_board_doctor.py -
 ```
@@ -146,6 +150,7 @@ cat board.csv | python3 monday_board_doctor.py -
 | `--as-of YYYY-MM-DD` | now | Judge overdue, staleness, and future dates as of this date |
 | `--verbose` | off | Show every finding, not just examples |
 | `--max-examples N` | `5` | Example findings per check code in text mode |
+| `--diff OLD.csv` | off | Compare the audited export against an older export by item id |
 | `--out FILE` | stdout | Write the report to a file |
 
 Exit codes: 0 clean at the fail level, 1 findings at or
@@ -261,6 +266,49 @@ The other bundled examples:
   with `--strict`.
 
 All three examples run with `--as-of 2026-12-26`.
+
+## Diff mode
+
+`--diff OLD.csv` compares the file being audited (the
+new export) against an older export by item id, while
+the normal audit of the new file still runs unchanged.
+The report lists item ids added and removed, and one
+entry per changed field on shared items. Each entry
+shows the old and new values for owner, status, priority,
+due date, group, or done state. Priority comparisons
+ignore case. The due date is the earlier of Date
+and timeline end. Items with no change are counted as
+unchanged and not listed.
+
+Duplicate item ids are ambiguous for field comparison:
+an id that appears more than once in either export is
+listed under ambiguous ids and its changes are skipped,
+though it still counts as present or absent for the
+added and removed lists. Rows with no item id have no
+stable key and are skipped with a count for each file.
+
+In text output the diff follows the audit report. In
+JSON output the `diff` field contains an object like this:
+
+```json
+{
+  "old_file": "old-board.csv",
+  "added": ["2001"],
+  "removed": ["1001"],
+  "changed": [
+    {"item_id": "2005", "field": "status",
+     "old": "Working on it", "new": "Stuck"}
+  ],
+  "unchanged": 4,
+  "ambiguous_ids": [],
+  "missing_ids": {"old": 0, "new": 0}
+}
+```
+
+The CSV report format stays one audit finding per row,
+and `--diff` does not change the exit code: exit status
+still reflects the audit of the new file only. Without
+`--diff`, output is unchanged.
 
 ## What it checks
 
@@ -441,6 +489,11 @@ time, not a grade.
 * The audit date defaults to now, and `--as-of` pins it,
   so a scheduled export can be re-audited later with the
   same answer.
+* Diff mode matches by item id and compares owner,
+  status, priority, due date, group, and done state.
+  Duplicate ids are reported as ambiguous rather than
+  silently matching one of the rows, and rows with no id
+  are skipped instead of being matched by row number.
 
 ## Development
 
@@ -448,7 +501,7 @@ time, not a grade.
 python3 -m unittest discover -s tests
 ```
 
-136 tests, zero dependencies. Examples live in
+148 tests, zero dependencies. Examples live in
 `examples/` and are covered by the test suite, so the
 numbers in this README cannot drift silently.
 

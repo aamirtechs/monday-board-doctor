@@ -875,6 +875,172 @@ class TestSummaryAndRender(unittest.TestCase):
         self.assertIn("overdue-open", lines[1])
 
 
+class TestDiff(unittest.TestCase):
+    def diff_text(self, old_rows, new_rows):
+        old_items, _ = doctor.parse_csv_text(
+            HEADER_LINE + "\n" + "\n".join(old_rows) + "\n",
+            AS_OF)
+        new_items, _ = doctor.parse_csv_text(
+            HEADER_LINE + "\n" + "\n".join(new_rows) + "\n",
+            AS_OF)
+        return doctor.diff_items(old_items, new_items)
+
+    def test_diff_added_removed_unchanged(self):
+        diff = self.diff_text(
+            [make_row(item_id="1", name="One"),
+             make_row(item_id="2", name="Two")],
+            [make_row(item_id="2", name="Two"),
+             make_row(item_id="3", name="Three")])
+        self.assertEqual(diff["added"], ["3"])
+        self.assertEqual(diff["removed"], ["1"])
+        self.assertEqual(diff["changed"], [])
+        self.assertEqual(diff["unchanged"], 1)
+
+    def test_diff_changed_fields_old_and_new_values(self):
+        old = make_row(item_id="1", owner="Sara Kim",
+                       status="Working on it",
+                       priority="High", due="2027-01-10",
+                       group="This week")
+        new = make_row(item_id="1", owner="Ana Ruiz",
+                       status="Done", priority="Low",
+                       due="2027-01-20", group="Done")
+        diff = self.diff_text([old], [new])
+        changes = {entry["field"]: entry
+                   for entry in diff["changed"]}
+        self.assertEqual(changes["owner"]["old"], "Sara Kim")
+        self.assertEqual(changes["owner"]["new"], "Ana Ruiz")
+        self.assertEqual(changes["status"]["old"],
+                         "Working on it")
+        self.assertEqual(changes["status"]["new"], "Done")
+        self.assertEqual(changes["priority"]["old"], "High")
+        self.assertEqual(changes["priority"]["new"], "Low")
+        self.assertEqual(changes["due"]["old"], "2027-01-10")
+        self.assertEqual(changes["due"]["new"], "2027-01-20")
+        self.assertEqual(changes["group"]["old"], "This week")
+        self.assertEqual(changes["group"]["new"], "Done")
+        self.assertEqual(changes["done"]["old"], "open")
+        self.assertEqual(changes["done"]["new"], "done")
+        self.assertEqual(diff["unchanged"], 0)
+
+    def test_diff_done_state_change(self):
+        old = make_row(item_id="1", status="Done")
+        new = make_row(item_id="1", status="Working on it")
+        diff = self.diff_text([old], [new])
+        changes = {entry["field"]: entry
+                   for entry in diff["changed"]}
+        self.assertEqual(changes["done"]["old"], "done")
+        self.assertEqual(changes["done"]["new"], "open")
+
+    def test_diff_unchanged_identical_item(self):
+        row = make_row(item_id="1")
+        diff = self.diff_text([row], [row])
+        self.assertEqual(diff["added"], [])
+        self.assertEqual(diff["removed"], [])
+        self.assertEqual(diff["changed"], [])
+        self.assertEqual(diff["unchanged"], 1)
+
+    def test_diff_priority_case_variant_not_changed(self):
+        diff = self.diff_text(
+            [make_row(item_id="1", priority="High")],
+            [make_row(item_id="1", priority="HIGH")])
+        self.assertEqual(diff["changed"], [])
+        self.assertEqual(diff["unchanged"], 1)
+
+    def test_diff_duplicate_ids_are_ambiguous(self):
+        old = [make_row(item_id="1", owner="Sara Kim"),
+               make_row(item_id="1", owner="Ana Ruiz")]
+        new = [make_row(item_id="1", owner="Tom Reed")]
+        diff = self.diff_text(old, new)
+        self.assertEqual(diff["ambiguous_ids"], ["1"])
+        self.assertEqual(diff["changed"], [])
+        self.assertEqual(diff["unchanged"], 0)
+
+    def test_diff_missing_ids_skipped(self):
+        old = [make_row(item_id="", name="No id")]
+        new = [make_row(item_id="1")]
+        diff = self.diff_text(old, new)
+        self.assertEqual(diff["added"], ["1"])
+        self.assertEqual(diff["removed"], [])
+        self.assertEqual(diff["missing_ids"],
+                         {"old": 1, "new": 0})
+
+    def test_diff_cli_sample_against_clean(self):
+        code, out, err = run_cli(
+            [os.path.join(EXAMPLES, "clean.csv"),
+             "--diff", os.path.join(EXAMPLES, "sample.csv"),
+             "--as-of", "2026-12-26"])
+        self.assertEqual(code, 0)
+        self.assertIn("Diff against", out)
+        self.assertIn("Added (10):", out)
+        self.assertIn("2001", out)
+        self.assertIn("Removed (29):", out)
+        self.assertIn("1002", out)
+        self.assertIn("Ambiguous item ids", out)
+        self.assertIn("1001", out)
+        self.assertIn("Items: 10", out)
+
+    def test_diff_cli_json_and_shared_changes(self):
+        old_text = HEADER_LINE + "\n" + "\n".join([
+            make_row(item_id="1", owner="Sara Kim",
+                     status="Working on it"),
+            make_row(item_id="2")]) + "\n"
+        new_text = HEADER_LINE + "\n" + "\n".join([
+            make_row(item_id="1", owner="Ana Ruiz",
+                     status="Done"),
+            make_row(item_id="3")]) + "\n"
+        with tempfile.TemporaryDirectory() as folder:
+            old_path = os.path.join(folder, "old.csv")
+            new_path = os.path.join(folder, "new.csv")
+            with open(old_path, "w") as handle:
+                handle.write(old_text)
+            with open(new_path, "w") as handle:
+                handle.write(new_text)
+            code, text, err = run_cli(
+                [new_path, "--diff", old_path,
+                 "--as-of", "2026-12-26", "--fail-on", "never"])
+            self.assertEqual(code, 0, err)
+            self.assertIn("Changed (1):", text)
+            self.assertIn('owner "Sara Kim" -> "Ana Ruiz"', text)
+            code, out, err = run_cli(
+                [new_path, "--diff", old_path,
+                 "--as-of", "2026-12-26", "--json",
+                 "--fail-on", "never"])
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertIn("diff", report)
+        diff = report["diff"]
+        self.assertEqual(diff["added"], ["3"])
+        self.assertEqual(diff["removed"], ["2"])
+        fields = {entry["field"]: entry
+                  for entry in diff["changed"]
+                  if entry["item_id"] == "1"}
+        self.assertEqual(fields["owner"]["old"], "Sara Kim")
+        self.assertEqual(fields["owner"]["new"], "Ana Ruiz")
+        self.assertEqual(fields["status"]["old"], "Working on it")
+        self.assertEqual(fields["status"]["new"], "Done")
+
+    def test_no_diff_json_has_no_diff_block(self):
+        code, out, err = run_cli(
+            [os.path.join(EXAMPLES, "clean.csv"),
+             "--as-of", "2026-12-26", "--json"])
+        self.assertEqual(code, 0)
+        self.assertNotIn("diff", json.loads(out))
+        self.assertNotIn("Diff against", out)
+
+    def test_diff_rejects_two_stdin_inputs(self):
+        code, out, err = run_cli(["-", "--diff", "-"])
+        self.assertEqual(code, 2)
+        self.assertIn("stdin", err)
+
+    def test_diff_missing_old_file_exit_2(self):
+        code, out, err = run_cli(
+            [os.path.join(EXAMPLES, "clean.csv"),
+             "--diff", "/no/such/old.csv",
+             "--as-of", "2026-12-26"])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+
+
 class TestCli(unittest.TestCase):
     def example(self, name):
         return os.path.join(EXAMPLES, name)

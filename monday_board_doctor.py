@@ -891,6 +891,105 @@ def effective_due(item):
     return min(dates) if dates else None
 
 
+DIFF_FIELDS = ("owner", "status", "priority",
+               "due", "group", "done")
+
+
+def _diff_field_values(item):
+    """Return comparison keys and display values for diffing.
+
+    Priority is compared by its canonical form so a
+    High/HIGH case variant is not a change, but the
+    export's own spelling is kept for display. Due
+    date is the promised date, the earlier of the
+    Date and timeline end, as used by the audit.
+    """
+    priority_key = (item["priority"]
+                    or item["priority_raw"].strip().lower())
+    priority_display = (item["priority_raw"]
+                        or item["priority"] or "")
+    due = effective_due(item)
+    keys = {
+        "owner": item["owner"] or "",
+        "status": item["status"] or "",
+        "priority": priority_key,
+        "due": due.strftime("%Y-%m-%d") if due else "",
+        "group": item["group"] or "",
+        "done": "done" if item["is_done"] else "open",
+    }
+    display = dict(keys)
+    display["priority"] = priority_display
+    return keys, display
+
+
+def diff_items(old_items, new_items):
+    """Compare two parsed exports by item id.
+
+    Returns a dict with added and removed item ids,
+    changed shared items (one entry per changed field
+    with old and new values), the count of unchanged
+    shared items, duplicate ids whose changes could
+    not be compared unambiguously, and counts of rows
+    without an item id (which have no stable key to
+    diff on). Items with duplicate ids still count as
+    present or absent for added and removed, because
+    set membership is unambiguous; only their field
+    comparison is skipped.
+    """
+    def index(items):
+        by_id = defaultdict(list)
+        missing = 0
+        for item in items:
+            raw_id = (item.get("raw_id") or "").strip()
+            if not raw_id:
+                missing += 1
+                continue
+            by_id[raw_id].append(item)
+        return by_id, missing
+
+    old_by_id, old_missing = index(old_items)
+    new_by_id, new_missing = index(new_items)
+    old_ids = set(old_by_id)
+    new_ids = set(new_by_id)
+    added = sorted(new_ids - old_ids)
+    removed = sorted(old_ids - new_ids)
+    ambiguous = sorted(
+        item_id for item_id in old_ids | new_ids
+        if len(old_by_id.get(item_id, [])) > 1
+        or len(new_by_id.get(item_id, [])) > 1)
+    ambiguous_set = set(ambiguous)
+    changed = []
+    unchanged = 0
+    for item_id in sorted(old_ids & new_ids):
+        if item_id in ambiguous_set:
+            continue
+        old_item = old_by_id[item_id][0]
+        new_item = new_by_id[item_id][0]
+        old_keys, old_display = _diff_field_values(old_item)
+        new_keys, new_display = _diff_field_values(new_item)
+        if old_keys == new_keys:
+            unchanged += 1
+            continue
+        for field in DIFF_FIELDS:
+            if old_keys[field] == new_keys[field]:
+                continue
+            changed.append({
+                "item_id": item_id,
+                "field": field,
+                "old": old_display[field],
+                "new": new_display[field],
+            })
+    return {
+        "added": added,
+        "removed": removed,
+        "changed": changed,
+        "unchanged": unchanged,
+        "ambiguous_ids": ambiguous,
+        "missing_ids": {"old": old_missing,
+                        "new": new_missing},
+    }
+
+
 def audit(items, as_of, opts=None):
     """Audit parsed items and return findings."""
     if opts is None:
@@ -1490,7 +1589,8 @@ def summarize(items, findings, as_of, opts=None):
     }
 
 
-def render_text(summary, findings, opts, as_of):
+def render_text(summary, findings, opts, as_of,
+                diff=None):
     """Render the text report."""
     lines = []
     lines.append("monday-board-doctor %s" % VERSION)
@@ -1613,10 +1713,45 @@ def render_text(summary, findings, opts, as_of):
     else:
         lines.append("")
         lines.append("No findings. This board is clean.")
+    if diff is not None:
+        lines.append("")
+        lines.append("Diff against %s:"
+                     % diff.get("old_file", "old export"))
+        for key in ("added", "removed"):
+            ids = diff[key]
+            lines.append("  %s (%d): %s"
+                         % (key.title(), len(ids),
+                            ", ".join(ids) or "(none)"))
+        grouped = defaultdict(list)
+        for entry in diff["changed"]:
+            grouped[entry["item_id"]].append(
+                "%s %s -> %s"
+                % (entry["field"],
+                   json.dumps(entry["old"], ensure_ascii=False),
+                   json.dumps(entry["new"], ensure_ascii=False)))
+        if grouped:
+            lines.append("  Changed (%d):" % len(grouped))
+            for item_id, parts in grouped.items():
+                lines.append("    %s: %s"
+                             % (item_id, "; ".join(parts)))
+        else:
+            lines.append("  Changed (0): (none)")
+        lines.append("  Unchanged: %d" % diff["unchanged"])
+        if diff["ambiguous_ids"]:
+            lines.append(
+                "  Ambiguous item ids (duplicate, changes "
+                "not compared): %s"
+                % ", ".join(diff["ambiguous_ids"]))
+        missing = diff["missing_ids"]
+        if missing["old"] or missing["new"]:
+            lines.append(
+                "  Rows without an item id skipped: "
+                "old %d, new %d"
+                % (missing["old"], missing["new"]))
     return "\n".join(lines) + "\n"
 
 
-def render_json(summary, findings, as_of):
+def render_json(summary, findings, as_of, diff=None):
     """Render the JSON report."""
     report = {
         "tool": "monday-board-doctor",
@@ -1626,6 +1761,8 @@ def render_json(summary, findings, as_of):
         "findings": [entry.as_dict()
                      for entry in findings],
     }
+    if diff is not None:
+        report["diff"] = diff
     return json.dumps(report, indent=2) + "\n"
 
 
@@ -1696,6 +1833,11 @@ def build_parser():
         default=DEFAULT_MAX_EXAMPLES,
         help="findings shown per code in the text "
         "report (default: 5)")
+    parser.add_argument(
+        "--diff", metavar="OLD.csv", default=None,
+        help="compare against an older board export by "
+        "item id and report added, removed, and "
+        "changed items alongside the audit")
     parser.add_argument("--out", default=None,
                         help="write the report to a file")
     parser.add_argument("--version", action="version",
@@ -1725,8 +1867,17 @@ def main(argv=None):
         "max_examples": args.max_examples,
         "verbose": args.verbose,
     })
+    if args.csv_file == args.diff == "-":
+        print("error: cannot read both exports from stdin",
+              file=sys.stderr)
+        return 2
+    diff = None
     try:
         items, findings = parse_csv(args.csv_file, as_of)
+        if args.diff is not None:
+            old_items, _ = parse_csv(args.diff, as_of)
+            diff = diff_items(old_items, items)
+            diff["old_file"] = args.diff
     except ValueError as exc:
         print("error: %s" % exc, file=sys.stderr)
         return 2
@@ -1736,12 +1887,13 @@ def main(argv=None):
     if args.json:
         report_format = "json"
     if report_format == "json":
-        report = render_json(summary, findings, as_of)
+        report = render_json(summary, findings, as_of,
+                             diff)
     elif report_format == "csv":
         report = render_csv(findings)
     else:
         report = render_text(summary, findings, opts,
-                             as_of)
+                             as_of, diff)
     if args.out is not None:
         try:
             with open(args.out, "w",
