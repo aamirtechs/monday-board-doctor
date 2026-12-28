@@ -501,9 +501,9 @@ time, not a grade.
 python3 -m unittest discover -s tests
 ```
 
-148 tests, zero dependencies. Examples live in
-`examples/` and are covered by the test suite, so the
-numbers in this README cannot drift silently.
+The tests use only the Python standard library. They
+cover the sample exports in `examples/`, including the
+counts shown in this README.
 
 ## License
 
