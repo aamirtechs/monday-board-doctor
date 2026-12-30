@@ -1163,6 +1163,75 @@ class TestCli(unittest.TestCase):
              "--as-of", "2026-12-26", "--stale-days", "1"])
         self.assertIn("stale-open", out)
 
+    def test_encoding_latin1_flag(self):
+        text = (u"Item ID,Name,Person,Status,Priority,Date,"
+                u"Creation Log,Last Updated\n"
+                u"1,Fix login,R\u00e9n\u00e9 Dubois,Working on it,"
+                u"Medium,2027-01-10,2026-12-10,2026-12-23\n")
+        with tempfile.NamedTemporaryFile(
+                "wb", suffix=".csv", delete=False) as handle:
+            handle.write(text.encode("latin-1"))
+            path = handle.name
+        try:
+            code, out, err = run_cli(
+                [path, "--as-of", "2026-12-26",
+                 "--encoding", "latin-1", "--json"])
+        finally:
+            os.unlink(path)
+        self.assertEqual(code, 0)
+        self.assertEqual(err, "")
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["health_score"], 100)
+        owners = [item["owner"]
+                  for item in report["summary"]["per_item"]]
+        self.assertIn(u"R\u00e9n\u00e9 Dubois", owners)
+
+    def test_encoding_default_rejects_latin1(self):
+        text = (u"Item ID,Name,Person,Status,Priority,Date,"
+                u"Creation Log,Last Updated\n"
+                u"1,Fix login,R\u00e9n\u00e9 Dubois,Working on it,"
+                u"Medium,2027-01-10,2026-12-10,2026-12-23\n")
+        with tempfile.NamedTemporaryFile(
+                "wb", suffix=".csv", delete=False) as handle:
+            handle.write(text.encode("latin-1"))
+            path = handle.name
+        try:
+            code, out, err = run_cli(
+                [path, "--as-of", "2026-12-26"])
+        finally:
+            os.unlink(path)
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.assertNotIn("Traceback", err)
+
+    def test_unknown_encoding_exit_2(self):
+        code, out, err = run_cli(
+            [self.example("clean.csv"),
+             "--as-of", "2026-12-26",
+             "--encoding", "no-such-encoding"])
+        self.assertEqual(code, 2)
+        self.assertIn("error:", err)
+        self.assertIn("no-such-encoding", err)
+
+    def test_encoding_default_utf8_bom(self):
+        text = (u"Item ID,Name,Person,Status,Priority,Date,"
+                u"Creation Log,Last Updated\n"
+                u"1,Fix login,Ana Ruiz,Working on it,"
+                u"Medium,2027-01-10,2026-12-10,2026-12-23\n")
+        with tempfile.NamedTemporaryFile(
+                "wb", suffix=".csv", delete=False) as handle:
+            handle.write(b"\xef\xbb\xbf")
+            handle.write(text.encode("utf-8"))
+            path = handle.name
+        try:
+            code, out, err = run_cli(
+                [path, "--as-of", "2026-12-26", "--json"])
+        finally:
+            os.unlink(path)
+        self.assertEqual(code, 0)
+        report = json.loads(out)
+        self.assertEqual(report["summary"]["health_score"], 100)
+
 
 if __name__ == "__main__":
     unittest.main()

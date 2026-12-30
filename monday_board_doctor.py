@@ -74,6 +74,7 @@ Usage:
 """
 
 import argparse
+import codecs
 import csv
 import io
 import json
@@ -587,7 +588,7 @@ def parse_csv_text(text, as_of):
     return _parse_reader(reader, "<text>", as_of)
 
 
-def parse_csv(path, as_of):
+def parse_csv(path, as_of, encoding="utf-8-sig"):
     """Parse a monday.com board CSV export.
 
     Returns (items, findings). Rows with the wrong
@@ -604,12 +605,20 @@ def parse_csv(path, as_of):
         return _parse_reader(reader, "stdin", as_of)
     try:
         handle = open(path, newline="",
-                      encoding="utf-8-sig")
+                      encoding=encoding)
+    except LookupError as exc:
+        raise ValueError("unknown encoding %r: %s"
+                         % (encoding, exc))
     except OSError as exc:
         raise ValueError("cannot read %s: %s" % (path, exc))
-    with handle:
-        reader = csv.reader(handle)
-        return _parse_reader(reader, path, as_of)
+    try:
+        with handle:
+            reader = csv.reader(handle)
+            return _parse_reader(reader, path, as_of)
+    except UnicodeDecodeError as exc:
+        raise ValueError(
+            "cannot decode %s using %s: %s"
+            % (path, encoding, exc))
 
 
 def _header_columns(header):
@@ -1798,6 +1807,11 @@ def build_parser():
                         help="monday.com board CSV to "
                         "audit, or - to read from stdin")
     parser.add_argument(
+        "--encoding", default="utf-8-sig",
+        help="encoding used to read the CSV file "
+        "(default: utf-8-sig, which accepts a UTF-8 "
+        "BOM)")
+    parser.add_argument(
         "--stale-days", type=int,
         default=DEFAULT_STALE_DAYS,
         help="an open item not updated for at least "
@@ -1856,6 +1870,12 @@ def main(argv=None):
             print("error: %s must be at least 0" % name,
                   file=sys.stderr)
             return 2
+    try:
+        codecs.lookup(args.encoding)
+    except LookupError:
+        print("error: unknown encoding %r" % args.encoding,
+              file=sys.stderr)
+        return 2
     as_of = parse_as_of(args.as_of)
     if as_of is None:
         print("error: --as-of %r is not a readable date"
@@ -1873,9 +1893,10 @@ def main(argv=None):
         return 2
     diff = None
     try:
-        items, findings = parse_csv(args.csv_file, as_of)
+        items, findings = parse_csv(args.csv_file, as_of,
+                                    args.encoding)
         if args.diff is not None:
-            old_items, _ = parse_csv(args.diff, as_of)
+            old_items, _ = parse_csv(args.diff, as_of, args.encoding)
             diff = diff_items(old_items, items)
             diff["old_file"] = args.diff
     except ValueError as exc:
