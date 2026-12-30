@@ -247,6 +247,7 @@ FIELD_HEADERS = {
     "numbers": ("numbers", "number", "budget",
                 "amount", "cost", "estimate",
                 "estimated budget"),
+    "references": ("subitems", "sub items", "parent", "dependencies"),
 }
 
 DATE_FIELDS = (
@@ -807,6 +808,12 @@ def _parse_reader(reader, source, as_of):
         for field in FIELD_HEADERS:
             record["has_%s_column" % field] = \
                 field in columns
+        if "references" in columns:
+            record["references"] = [
+                (header[index].strip(), reference)
+                for index in columns["references"]
+                for reference in split_list_cell(row[index])
+            ]
 
         for field, label in DATE_FIELDS:
             if field not in columns:
@@ -1010,6 +1017,25 @@ def audit(items, as_of, opts=None):
         findings.append(Finding(item["item_id"], code,
                                 severity, message,
                                 line=item["line"]))
+
+    referring_items = [item for item in items if item.get("references")]
+    if referring_items:
+        exported_ids = {item["raw_id"] for item in items if item["raw_id"]}
+        lines_by_name = defaultdict(set)
+        for item in items:
+            lines_by_name[item["name"].lower()].add(item["line"])
+        for item in referring_items:
+            for column, reference in item["references"]:
+                # An exported ID takes precedence over a matching name.
+                is_id = reference in exported_ids
+                matches = None if is_id else lines_by_name.get(reference.lower())
+                if reference == item["raw_id"] or matches == {item["line"]}:
+                    add(item, "self-reference", "error",
+                        "%s references this item as %r" % (column, reference))
+                elif not is_id and not matches:
+                    add(item, "orphaned-subitem", "error",
+                        "%s references %r, which is not an item in the export"
+                        % (column, reference))
 
     for item in items:
         is_open = not item["is_done"]

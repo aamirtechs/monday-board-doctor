@@ -424,6 +424,49 @@ class TestParsing(unittest.TestCase):
 
 
 class TestAuditChecks(unittest.TestCase):
+    def test_parent_references_find_orphans_and_self_references(self):
+        _, findings = audit_text(
+            "Item ID,Name,Status,Parent\n"
+            "101,Completed Parent,Done,\n"
+            "102,Valid child,Working on it,101\n"
+            "103,Orphan,Working on it,999\n"
+            "104,Self link,Working on it,104\n")
+        self.assertEqual([(f.item, f.code, f.severity) for f in findings], [
+            ("103", "orphaned-subitem", "error"),
+            ("104", "self-reference", "error"),
+        ])
+        self.assertIn("999", findings[0].message)
+        self.assertIn("Parent", findings[0].message)
+
+    def test_comma_joined_references_use_every_reference_column(self):
+        _, findings = audit_text(
+            "Name,Status,Subitems,Dependencies\n"
+            'Planning,Working on it,"finished task, Unknown child",Planning\n'
+            "Finished Task,Done,,\n")
+        self.assertEqual([f.code for f in findings],
+                         ["orphaned-subitem", "self-reference"])
+        self.assertIn("Unknown child", findings[0].message)
+        self.assertIn("Dependencies", findings[1].message)
+
+    def test_references_prefer_exported_ids_and_ignore_ambiguous_names(self):
+        _, findings = audit_text(
+            "Item ID,Name,Status,Parent\n"
+            "101,102,Working on it,102\n"
+            "102,Shared label,Done,\n"
+            "103,Shared label,Working on it,Shared label\n"
+            "104,Fallback check,Done,row 6\n"
+            ",No exported id,Done,\n")
+        relationship_errors = [f for f in findings
+                               if f.code in ("orphaned-subitem", "self-reference")]
+        self.assertEqual([(f.item, f.code) for f in relationship_errors],
+                         [("104", "orphaned-subitem")])
+
+    def test_unrelated_columns_do_not_become_item_references(self):
+        _, findings = audit_text(
+            "Item ID,Name,Status,Notes\n"
+            "101,Planning,Working on it,999\n")
+        self.assertEqual(findings, [])
+
     def test_overdue_open(self):
         items, findings = audit_rows(
             [make_row(due="2026-12-20")])
