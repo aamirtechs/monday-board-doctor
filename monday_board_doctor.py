@@ -1484,10 +1484,13 @@ def summarize(items, findings, as_of, opts=None):
                   if not item["is_done"]]
     done_items = [item for item in items
                   if item["is_done"]]
-    overdue_items = [
-        item for item in open_items
-        if effective_due(item) is not None
-        and effective_due(item) < as_of]
+
+    def is_overdue(item):
+        due = effective_due(item)
+        return due is not None and due < as_of
+
+    overdue_items = [item for item in open_items
+                     if is_overdue(item)]
     has_owner_column = any(
         item["has_owner_column"] for item in items)
     unassigned_open = (
@@ -1496,12 +1499,13 @@ def summarize(items, findings, as_of, opts=None):
         if has_owner_column else 0)
     stuck_open = sum(1 for item in open_items
                      if is_stuck_status(item["status"]))
-    stale_open = 0
-    for item in open_items:
+
+    def is_stale(item):
         last_touch = item["updated"] or item["created"]
-        if last_touch is not None and (
-                as_of - last_touch).days >= opts["stale_days"]:
-            stale_open += 1
+        return (last_touch is not None and (
+            as_of - last_touch).days >= opts["stale_days"])
+
+    stale_open = sum(1 for item in open_items if is_stale(item))
     critical_open = sum(1 for item in open_items
                         if item["priority"]
                         in HIGH_PRIORITIES)
@@ -1531,23 +1535,25 @@ def summarize(items, findings, as_of, opts=None):
                 else "(no priority)")
             for item in items)
 
+    def item_owners(item):
+        people = [person for person in
+                  split_list_cell(item["owner"])
+                  if person.strip().lower()
+                  not in NO_PERSON]
+        if not people:
+            people = ["(unassigned)"]
+        return people
+
     owner_table = {}
     if has_owner_column:
         for item in open_items:
-            people = [person for person in
-                      split_list_cell(item["owner"])
-                      if person.strip().lower()
-                      not in NO_PERSON]
-            if not people:
-                people = ["(unassigned)"]
-            for name in people:
+            for name in item_owners(item):
                 entry = owner_table.setdefault(
                     name, {"owner": name, "open": 0,
                            "overdue": 0, "errors": 0,
                            "warnings": 0})
                 entry["open"] += 1
-                due = effective_due(item)
-                if due is not None and due < as_of:
+                if is_overdue(item):
                     entry["overdue"] += 1
                 entry["errors"] += by_line[item["line"]][0]
                 entry["warnings"] += by_line[item["line"]][1]
@@ -1562,6 +1568,31 @@ def summarize(items, findings, as_of, opts=None):
             break
     if busiest is None and by_owner:
         busiest = by_owner[0]
+
+    def empty_hygiene():
+        return {"open": 0, "stale": 0, "overdue": 0,
+                "stuck": 0, "unassigned": 0}
+
+    by_group_hygiene = {name: empty_hygiene() for name in by_group}
+    by_owner_hygiene = {name: empty_hygiene() for name in owner_table}
+    for item in open_items:
+        rows = []
+        if by_group_hygiene:
+            rows.append(by_group_hygiene[item["group"] or "(no group)"])
+        if has_owner_column:
+            rows.extend(by_owner_hygiene[name]
+                        for name in item_owners(item))
+        for row in rows:
+            row["open"] += 1
+            row["stale"] += is_stale(item)
+            row["overdue"] += is_overdue(item)
+            row["stuck"] += is_stuck_status(item["status"])
+            row["unassigned"] += (has_owner_column and
+                                  person_is_missing(item["owner"]))
+
+    def busiest_first(table):
+        return dict(sorted(table.items(),
+                           key=lambda pair: (-pair[1]["open"], pair[0])))
 
     aging = {"1-7 days": 0, "8-30 days": 0,
               "31-90 days": 0, "over 90 days": 0}
@@ -1594,7 +1625,7 @@ def summarize(items, findings, as_of, opts=None):
         0, 100 - (100 * len(errors)
                   + 20 * len(warnings)) // denom)
     by_code = Counter(entry.code for entry in findings)
-    return {
+    summary = {
         "items": len(items),
         "findings": len(findings),
         "errors": len(errors),
@@ -1622,6 +1653,11 @@ def summarize(items, findings, as_of, opts=None):
         "skipped_checks": skipped_checks(items),
         "per_item": per_item,
     }
+    if by_group_hygiene:
+        summary["by_group_hygiene"] = busiest_first(by_group_hygiene)
+    if by_owner_hygiene:
+        summary["by_owner_hygiene"] = busiest_first(by_owner_hygiene)
+    return summary
 
 
 def render_text(summary, findings, opts, as_of,
@@ -1684,6 +1720,23 @@ def render_text(summary, findings, opts, as_of,
         for bucket, count in \
                 summary["overdue_aging"].items():
             lines.append("  %s: %d" % (bucket, count))
+
+    def append_hygiene(label, table):
+        if not table:
+            return
+        lines.append("")
+        lines.append("Hygiene by %s:" % label)
+        lines.append("%-20s %5s %6s %7s %6s %10s"
+                     % (label, "open", "stale", "overdue",
+                        "stuck", "unassigned"))
+        for name, entry in table.items():
+            lines.append(
+                "%-20s %5d %6d %7d %6d %10d"
+                % (name[:20], entry["open"],
+                   entry["stale"], entry["overdue"],
+                   entry["stuck"], entry["unassigned"]))
+
+    append_hygiene("group", summary.get("by_group_hygiene"))
     if summary["by_owner"]:
         lines.append("")
         lines.append("Open items per owner:")
@@ -1697,6 +1750,7 @@ def render_text(summary, findings, opts, as_of,
                             entry["overdue"],
                             entry["errors"],
                             entry["warnings"]))
+    append_hygiene("owner", summary.get("by_owner_hygiene"))
     lines.append("")
     lines.append("Per-item health table (riskiest first):")
     lines.append("%-12s %-28s %-14s %-9s %-16s %-16s "
