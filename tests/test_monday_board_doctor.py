@@ -849,6 +849,124 @@ class TestSummaryAndRender(unittest.TestCase):
         self.assertEqual(summary["overdue_aging"]["1-7 days"],
                          1)
 
+    def test_hygiene_breakdown_by_group_and_owner(self):
+        rows = [
+            make_row(item_id="1", name="Alpha overdue",
+                     group="Alpha", owner="Ana Ruiz",
+                     status="Working on it", due="2026-12-20",
+                     created="2026-12-01",
+                     updated="2026-12-23"),
+            make_row(item_id="2", name="Alpha unassigned stuck",
+                     group="Alpha", owner="",
+                     status="Stuck", due="2027-01-10",
+                     created="2026-11-01",
+                     updated="2026-11-20"),
+            make_row(item_id="3", name="Alpha blocked stale",
+                     group="Alpha", owner="Ana Ruiz",
+                     status="Blocked", due="2026-12-25",
+                     created="2026-10-01",
+                     updated="2026-11-10"),
+            make_row(item_id="4", name="Alpha done",
+                     group="Alpha", owner="Ana Ruiz",
+                     status="Done", due="2026-12-20",
+                     created="2026-11-01",
+                     updated="2026-12-23",
+                     completed="2026-12-24"),
+            make_row(item_id="5", name="Beta quiet",
+                     group="Beta", owner="Ben Ito",
+                     status="Working on it", due="2027-01-05",
+                     created="2026-12-01",
+                     updated="2026-12-20"),
+            make_row(item_id="6", name="Beta stale stuck",
+                     group="Beta", owner="Ben Ito",
+                     status="Stuck", due="2027-01-05",
+                     created="2026-11-01",
+                     updated="2026-11-01"),
+            make_row(item_id="7", name="Beta done",
+                     group="Beta", owner="Ben Ito",
+                     status="Done", due="2027-01-05",
+                     created="2026-11-01",
+                     updated="2026-12-20",
+                     completed="2026-12-21"),
+        ]
+        items, findings = audit_rows(rows)
+        summary = doctor.summarize(items, findings, AS_OF)
+        self.assertEqual(summary["by_group_hygiene"], {
+            "Alpha": {"open": 3, "stale": 2, "overdue": 2,
+                      "stuck": 2, "unassigned": 1},
+            "Beta": {"open": 2, "stale": 1, "overdue": 0,
+                     "stuck": 1, "unassigned": 0},
+        })
+        self.assertEqual(summary["by_owner_hygiene"], {
+            "Ana Ruiz": {"open": 2, "stale": 1, "overdue": 2,
+                         "stuck": 1, "unassigned": 0},
+            "Ben Ito": {"open": 2, "stale": 1, "overdue": 0,
+                        "stuck": 1, "unassigned": 0},
+            "(unassigned)": {"open": 1, "stale": 1,
+                             "overdue": 0, "stuck": 1,
+                             "unassigned": 1},
+        })
+        text = doctor.render_text(summary, findings,
+                                  doctor.default_opts(), AS_OF)
+        self.assertIn("Hygiene by group:", text)
+        self.assertIn("Hygiene by owner:", text)
+        table_rows = [line.split()
+                      for line in text.splitlines()]
+        self.assertIn(["Alpha", "3", "2", "2", "2", "1"],
+                      table_rows)
+        self.assertIn(["Beta", "2", "1", "0", "1", "0"],
+                      table_rows)
+        self.assertIn(["Ana", "Ruiz", "2", "1", "2", "1", "0"],
+                      table_rows)
+        self.assertIn(["Ben", "Ito", "2", "1", "0", "1", "0"],
+                      table_rows)
+        self.assertIn(["(unassigned)", "1", "1", "0", "1", "1"],
+                      table_rows)
+        report = json.loads(doctor.render_json(
+            summary, findings, AS_OF))
+        self.assertEqual(report["summary"]["by_group_hygiene"],
+                         summary["by_group_hygiene"])
+        self.assertEqual(report["summary"]["by_owner_hygiene"],
+                         summary["by_owner_hygiene"])
+
+    def test_hygiene_blocks_absent_without_columns(self):
+        text = ("Name,Status\n"
+                "Open item,Working on it\n")
+        items, findings = audit_text(text)
+        summary = doctor.summarize(items, findings, AS_OF)
+        self.assertNotIn("by_group_hygiene", summary)
+        self.assertNotIn("by_owner_hygiene", summary)
+        rendered = doctor.render_text(
+            summary, findings, doctor.default_opts(), AS_OF)
+        self.assertNotIn("Hygiene by group", rendered)
+        self.assertNotIn("Hygiene by owner", rendered)
+        report = json.loads(doctor.render_json(
+            summary, findings, AS_OF))
+        self.assertNotIn("by_group_hygiene", report["summary"])
+        self.assertNotIn("by_owner_hygiene", report["summary"])
+
+    def test_shared_item_counts_for_each_owner_without_groups(self):
+        items, findings = audit_text(
+            'Name,Owner,Status\nShared,"Ana,Ben",Stuck\n')
+        summary = doctor.summarize(items, findings, AS_OF)
+        self.assertNotIn("by_group_hygiene", summary)
+        counts = {"open": 1, "stale": 0, "overdue": 0,
+                  "stuck": 1, "unassigned": 0}
+        self.assertEqual(summary["by_owner_hygiene"],
+                         {"Ana": counts, "Ben": counts})
+
+    def test_hygiene_group_without_owner_column(self):
+        text = ("Name,Group,Status\n"
+                "Open item,Alpha,Working on it\n")
+        items, findings = audit_text(text)
+        summary = doctor.summarize(items, findings, AS_OF)
+        self.assertIn("by_group_hygiene", summary)
+        self.assertNotIn("by_owner_hygiene", summary)
+        self.assertEqual(
+            summary["by_group_hygiene"]["Alpha"],
+            {"open": 1, "stale": 0, "overdue": 0,
+             "stuck": 0, "unassigned": 0})
+
     def test_median_cycle_time(self):
         rows = [make_row(item_id="1", status="Done",
                          group="Done", due="2026-12-20",

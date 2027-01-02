@@ -169,7 +169,7 @@ column, so the file is not a monday.com board export).
 
 Real output from the bundled messy sample
 (`examples/sample.csv`, 33 data rows: 31 items, one
-group header row, and one malformed row), first 56
+group header row, and one malformed row), first 61
 lines:
 
 ```text
@@ -211,6 +211,14 @@ Overdue aging:
   31-90 days: 2
   over 90 days: 0
 
+Hygiene by group:
+group                 open  stale overdue  stuck unassigned
+This week               22      1       7      2          1
+Later                    2      0       0      0          0
+(no group)               1      0       0      0          0
+Done                     1      0       0      0          0
+In progress              0      0       0      0          0
+
 Open items per owner:
 owner                 open overdue errors warnings
 Ana Ruiz                 9       4      5       11
@@ -219,16 +227,13 @@ Maya Chen                5       1      5        4
 Tom Reed                 5       0      3        1
 (unassigned)             1       0      0        4
 
-Per-item health table (riskiest first):
-item         name                         status         priority  group            owner            errors warnings score risk  
-1011         Prepare board deck           Working on it  medium    This week        Maya Chen             2        0    20 HIGH  
-1003         Migrate product data         Stuck          medium    This week        Ana Ruiz              1        3    19 MEDIUM
-1004         Redesign footer              Working on it  medium    This week        Ana Ruiz              1        2    16 MEDIUM
-1002         Fix checkout bug             Working on it  critical  This week        Ana Ruiz              1        1    13 MEDIUM
-1020         Reconcile invoices           Working on it  medium    This week        Maya Chen             1        1    13 MEDIUM
-1022         Archive old campaigns        Done           medium    In progress      Sara Kim              1        1    13 MEDIUM
-1023         Backfill order data          Done           medium    Done             Tom Reed              1        1    13 MEDIUM
-1024         Plan team offsite            Working on it  medium    This week        Maya Chen             1        1    13 MEDIUM
+Hygiene by owner:
+owner                 open  stale overdue  stuck unassigned
+Ana Ruiz                 9      1       4      1          0
+Sara Kim                 6      0       2      0          0
+Maya Chen                5      0       1      0          0
+Tom Reed                 5      0       0      1          0
+(unassigned)             1      0       0      0          1
 ```
 
 Every finding then prints grouped by code, with the
@@ -437,11 +442,20 @@ counts, median cycle time for done items, the busiest
 owner, group header rows skipped, by-status, by-group,
 and by-priority breakdowns, overdue aging buckets (1-7,
 8-30, 31-90, and over 90 days), an open-items-per-owner
-table with overdue counts, a per-item health table
+table with overdue counts, per-group and per-owner
+hygiene tables (open, stale, overdue, stuck, unassigned),
+a per-item health table
 ranked riskiest first (risk score 10 per error and 3 per
 warning; HIGH at 20 or more, MEDIUM at 6 or more),
 findings by code, and a note naming the checks skipped
 because their columns are absent from the export.
+
+The JSON summary includes `by_group_hygiene` and
+`by_owner_hygiene` when the corresponding tables have
+rows. A shared open item counts once for its group and
+once for each listed owner. An empty owner goes under
+`(unassigned)`. Without an owner column, the audit
+does not assume that every item is unassigned.
 
 ## Health score
 
