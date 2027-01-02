@@ -1509,10 +1509,11 @@ function summarize(items, findings, asOf, opts) {
   var doneItems = items.filter(function (item) {
     return item.is_done;
   });
-  var overdueItems = openItems.filter(function (item) {
+  function isOverdue(item) {
     var due = effectiveDue(item);
     return due !== null && due.epochUs < asOf.epochUs;
-  });
+  }
+  var overdueItems = openItems.filter(isOverdue);
   var hasOwnerColumn = items.some(function (item) {
     return item.has_owner_column;
   });
@@ -1523,13 +1524,12 @@ function summarize(items, findings, asOf, opts) {
   var stuckOpen = openItems.filter(function (item) {
     return isStuckStatus(item.status);
   }).length;
-  var staleOpen = 0;
-  openItems.forEach(function (item) {
+  function isStale(item) {
     var lastTouch = item.updated || item.created;
-    if (lastTouch !== null &&
-        diffDays(asOf, lastTouch) >= opts.stale_days)
-      staleOpen += 1;
-  });
+    return lastTouch !== null &&
+      diffDays(asOf, lastTouch) >= opts.stale_days;
+  }
+  var staleOpen = openItems.filter(isStale).length;
   var criticalOpen = openItems.filter(function (item) {
     return HIGH_PRIORITIES.indexOf(item.priority) >= 0;
   }).length;
@@ -1560,16 +1560,19 @@ function summarize(items, findings, asOf, opts) {
           : "(no priority)");
     }));
   }
+  function itemOwners(item) {
+    var people = splitListCell(item.owner)
+      .filter(function (person) {
+        return NO_PERSON.indexOf(
+          pyStrip(person).toLowerCase()) < 0;
+      });
+    if (!people.length) people = ["(unassigned)"];
+    return people;
+  }
   var ownerTable = new Map();
   if (hasOwnerColumn) {
     openItems.forEach(function (item) {
-      var people = splitListCell(item.owner)
-        .filter(function (person) {
-          return NO_PERSON.indexOf(
-            pyStrip(person).toLowerCase()) < 0;
-        });
-      if (!people.length) people = ["(unassigned)"];
-      people.forEach(function (name) {
+      itemOwners(item).forEach(function (name) {
         if (!ownerTable.has(name)) {
           var fresh = new Map();
           fresh.set("owner", name);
@@ -1581,8 +1584,7 @@ function summarize(items, findings, asOf, opts) {
         }
         var entry = ownerTable.get(name);
         entry.set("open", entry.get("open") + 1);
-        var due = effectiveDue(item);
-        if (due !== null && due.epochUs < asOf.epochUs)
+        if (isOverdue(item))
           entry.set("overdue", entry.get("overdue") + 1);
         var counts = byLine.get(item.line) || [0, 0];
         entry.set("errors", entry.get("errors") + counts[0]);
@@ -1606,6 +1608,54 @@ function summarize(items, findings, asOf, opts) {
   }
   if (busiest === null && byOwner.length)
     busiest = byOwner[0];
+  function emptyHygiene() {
+    var entry = new Map();
+    entry.set("open", 0);
+    entry.set("stale", 0);
+    entry.set("overdue", 0);
+    entry.set("stuck", 0);
+    entry.set("unassigned", 0);
+    return entry;
+  }
+  var byGroupHygiene = new Map();
+  byGroup.forEach(function (count, name) {
+    byGroupHygiene.set(name, emptyHygiene());
+  });
+  var byOwnerHygiene = new Map();
+  ownerTable.forEach(function (entry, name) {
+    byOwnerHygiene.set(name, emptyHygiene());
+  });
+  openItems.forEach(function (item) {
+    var rows = [];
+    if (byGroupHygiene.size)
+      rows.push(byGroupHygiene.get(
+        item.group || "(no group)"));
+    if (hasOwnerColumn)
+      itemOwners(item).forEach(function (name) {
+        rows.push(byOwnerHygiene.get(name));
+      });
+    rows.forEach(function (row) {
+      row.set("open", row.get("open") + 1);
+      row.set("stale",
+        row.get("stale") + (isStale(item) ? 1 : 0));
+      row.set("overdue",
+        row.get("overdue") + (isOverdue(item) ? 1 : 0));
+      row.set("stuck", row.get("stuck") +
+        (isStuckStatus(item.status) ? 1 : 0));
+      row.set("unassigned", row.get("unassigned") +
+        (hasOwnerColumn && personIsMissing(item.owner)
+          ? 1 : 0));
+    });
+  });
+  function busiestFirst(table) {
+    var entries = Array.from(table.entries());
+    entries.sort(function (a, b) {
+      if (a[1].get("open") !== b[1].get("open"))
+        return b[1].get("open") - a[1].get("open");
+      return cmpPyStr(a[0], b[0]);
+    });
+    return new Map(entries);
+  }
   var aging = new Map([
     ["1-7 days", 0], ["8-30 days", 0],
     ["31-90 days", 0], ["over 90 days", 0]
@@ -1677,6 +1727,12 @@ function summarize(items, findings, asOf, opts) {
   summary.set("findings_by_code", new Map(byCodeEntries));
   summary.set("skipped_checks", skippedChecks(items));
   summary.set("per_item", perItem);
+  if (byGroupHygiene.size)
+    summary.set("by_group_hygiene",
+                busiestFirst(byGroupHygiene));
+  if (byOwnerHygiene.size)
+    summary.set("by_owner_hygiene",
+                busiestFirst(byOwnerHygiene));
   return summary;
 }
 
@@ -1743,6 +1799,28 @@ function renderText(summary, findings, opts, asOf) {
         lines.push("  " + bucket + ": " + count);
       });
   }
+  function appendHygiene(label, table) {
+    if (!table || !table.size) return;
+    lines.push("");
+    lines.push("Hygiene by " + label + ":");
+    lines.push(padRightCp(label, 20) + " " +
+      padLeftCp("open", 5) + " " +
+      padLeftCp("stale", 6) + " " +
+      padLeftCp("overdue", 7) + " " +
+      padLeftCp("stuck", 6) + " " +
+      padLeftCp("unassigned", 10));
+    table.forEach(function (entry, name) {
+      lines.push(
+        padRightCp(cpSlice(name, 20), 20) + " " +
+        padLeftCp(String(entry.get("open")), 5) + " " +
+        padLeftCp(String(entry.get("stale")), 6) + " " +
+        padLeftCp(String(entry.get("overdue")), 7) + " " +
+        padLeftCp(String(entry.get("stuck")), 6) + " " +
+        padLeftCp(String(entry.get("unassigned")), 10));
+    });
+  }
+  appendHygiene("group",
+                summary.get("by_group_hygiene"));
   if (summary.get("by_owner").length) {
     lines.push("");
     lines.push("Open items per owner:");
@@ -1760,6 +1838,8 @@ function renderText(summary, findings, opts, asOf) {
         " " + padLeftCp(String(entry.get("warnings")), 8));
     });
   }
+  appendHygiene("owner",
+                summary.get("by_owner_hygiene"));
   lines.push("");
   lines.push("Per-item health table (riskiest first):");
   lines.push(
